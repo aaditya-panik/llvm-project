@@ -258,6 +258,30 @@ bool GCNPreRAOptimizationsImpl::run(MachineFunction &MF) {
     Changed |= processReg(Reg);
   }
 
+  // Add RA hints so that dst and src2 of V_DOT2_F32_F16/BF16 are preferably
+  // assigned the same physical register. When they match, the instruction
+  // meets the dst==src2 constraint needed for VOPD pairing.
+  for (const MachineBasicBlock &MBB : MF) {
+    for (const MachineInstr &MI : MBB) {
+      unsigned Opc = MI.getOpcode();
+      if (Opc != AMDGPU::V_DOT2_F32_F16 && Opc != AMDGPU::V_DOT2_F32_BF16)
+        continue;
+
+      // If a constant has been folded into src2, skip — VOPD pairing attempt
+      // would also require unfolding the constant back into a register.
+      const MachineOperand &Src2Op = MI.getOperand(6);
+      if (!Src2Op.isReg())
+        continue;
+      Register Dst = MI.getOperand(0).getReg();
+      Register Src2 = Src2Op.getReg();
+      if (Dst.isVirtual() && Src2.isVirtual()) {
+        MRI->setRegAllocationHint(Dst, 0, Src2);
+        MRI->setRegAllocationHint(Src2, 0, Dst);
+        Changed = true;
+      }
+    }
+  }
+
   if (!ST.useRealTrue16Insts())
     return Changed;
 
